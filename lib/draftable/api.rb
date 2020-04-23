@@ -13,8 +13,8 @@ module Draftable
       @account = Draftable.configuration.account
     end
 
-    def create(old_file:, new_file:, token: nil)
-      post('/comparisons', build_post_request_body(old_file, new_file, token))['identifier']
+    def create(old_file:, new_file:, token: nil, left_title: nil, right_title: nil)
+      post('/comparisons', build_post_request_body(old_file, new_file, token, left_title, right_title))['identifier']
     end
 
     # returns a URL to a public comparison as a string
@@ -72,12 +72,12 @@ module Draftable
       end
     end
 
-    def build_post_request_body(old_file, new_file, token)
+    def build_post_request_body(old_file, new_file, token, left_title, right_title)
       post_body = default_post_body
       post_body[:left] = add_side_file(old_file)
       post_body[:right] = add_side_file(new_file)
-      post_body[:left][:display_name] = 'Old Version' if post_body.dig(:left, :display_name).nil?
-      post_body[:right][:display_name] = 'New Version' if post_body.dig(:right, :display_name).nil?
+      post_body[:left][:display_name] = left_title.blank? ? 'Old Version' : left_title
+      post_body[:right][:display_name] = right_title.blank? ? 'New Version' : right_title
       post_body[:token] = token if token
       post_body
     end

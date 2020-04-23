@@ -9,8 +9,8 @@ module Draftable
     attr_accessor :configuration
   end
 
-  def self.compare(old_file:, new_file:, token: nil)
-    api.create(old_file: old_file, new_file: new_file, token: token)
+  def self.compare(old_file:, new_file:, token: nil, left_title: nil, right_title: nil)
+    api.create(old_file: old_file, new_file: new_file, token: token, left_title: left_title, right_title: right_title)
   end
 
   def self.status(token)
