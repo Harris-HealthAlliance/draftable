@@ -76,8 +76,8 @@ module Draftable
       post_body = default_post_body
       post_body[:left] = add_side_file(old_file)
       post_body[:right] = add_side_file(new_file)
-      post_body[:left][:display_name] = left_title.blank? ? 'Old Version' : left_title
-      post_body[:right][:display_name] = right_title.blank? ? 'New Version' : right_title
+      post_body[:left][:display_name] = left_title.blank? ? '' : left_title
+      post_body[:right][:display_name] = right_title.blank? ? '' : right_title
       post_body[:token] = token if token
       post_body
     end
