@@ -56,7 +56,7 @@ module Draftable
       if response.status == 200
         JSON.parse(response.body)
       else
-        nil
+      raise StandardError, "GET request to #{url} failed with status #{response.status}. Response body: #{response.body}"
       end
     end
 
@@ -69,10 +69,11 @@ module Draftable
       end
 
       response = request.post(url, body.to_json, set_headers(body))
+
       if response.status == 201
         JSON.parse(response.body)
       else
-        nil
+      raise StandardError, "POST request to #{url} failed with status #{response.status}. Response body: #{response.body}"
       end
     end
 
