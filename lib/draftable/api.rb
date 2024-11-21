@@ -47,28 +47,33 @@ module Draftable
     private
 
     def get(path, params = {})
-      url = @api_url + path
-      response = Faraday.get(url, params, set_headers({}))
+      url = "#{@api_url}#{path}"
+      response = Faraday.new(url, ssl: {verify: false}).get do |req|
+        req.params = params
+        req.headers = set_headers({})
+      end
+
       if response.status == 200
         JSON.parse(response.body)
       else
-        nil
+      raise StandardError, "GET request to #{url} failed with status #{response.status}. Response body: #{response.body}"
       end
     end
 
     def post(path, body)
       url = @api_url + path
-      request = Faraday.new(url) do |f|
+      request = Faraday.new(url, ssl: {verify: false}) do |f|
         f.request :multipart
         f.request :url_encoded
         f.adapter :net_http
       end
 
       response = request.post(url, body.to_json, set_headers(body))
+
       if response.status == 201
         JSON.parse(response.body)
       else
-        nil
+      raise StandardError, "POST request to #{url} failed with status #{response.status}. Response body: #{response.body}"
       end
     end
 
