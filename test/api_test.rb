@@ -29,14 +29,13 @@ class ApiTest < Minitest::Test
     super
   end
 
-  # webmock can't match multipart upload forms so I can't add this to my stub
   def test_should_build_request_with_two_files
     old_file = File.open('old_file.pdf', 'wb+')
     new_file = File.open('new_file.pdf', 'wb+')
     assert Draftable.configuration.valid?
     stub_request(:post, 'https://api.draftable.com/comparisons')
       .with(headers: {'Authorization' => "Token xxx",
-                      "Content-Type" => "multipart/form-data"})
+                      "Content-Type" => %r{\Amultipart/form-data; boundary=.+}})
       .to_return(status: 201,
                  body: {
                    identifier: "token-xx",
@@ -47,6 +46,54 @@ class ApiTest < Minitest::Test
                  }.to_json)
     api_response = @api.create(old_file: old_file, new_file: new_file, token: 'token-xx')
     assert_equal 'token-xx', api_response
+  end
+
+  # A JSON-serialised body cannot be turned into a multipart request, so this
+  # asserts the real encoding on the wire rather than only the constructed body.
+  def test_should_upload_files_as_a_real_multipart_body
+    old_file = File.open('old_file.pdf', 'wb+')
+    new_file = File.open('new_file.pdf', 'wb+')
+
+    request = stub_request(:post, 'https://api.draftable.com/comparisons')
+                .with { |req|
+                  req.headers['Content-Type'] =~ %r{\Amultipart/form-data; boundary=.+} &&
+                    req.body.include?('name="left.file_type"') &&
+                    req.body.include?('name="left.file"') &&
+                    req.body.include?('name="right.file"') &&
+                    req.body.include?('name="public"') &&
+                    !req.body.start_with?('{')
+                }
+                .to_return(status: 201, body: {identifier: 'token-xx'}.to_json)
+
+    @api.create(old_file: old_file, new_file: new_file, token: 'token-xx')
+
+    assert_requested request
+  end
+
+  def test_should_flatten_nested_sides_for_an_upload
+    file = Faraday::Multipart::FilePart.new(File.open('old_file.pdf', 'wb+'), 'application/pdf')
+    body = {left: {file_type: 'pdf', file: file}, right: {file_type: 'pdf'}, public: false}
+
+    flat = @api.send(:flatten_for_upload, body)
+
+    assert_equal 'pdf', flat['left.file_type']
+    assert_same file, flat['left.file'], 'the file part must survive flattening unchanged'
+    assert_equal 'false', flat['public']
+    refute flat.key?(:left)
+  end
+
+  def test_should_not_force_a_content_type_for_an_upload
+    file = Faraday::Multipart::FilePart.new(File.open('old_file.pdf', 'wb+'), 'application/pdf')
+    headers = @api.send(:set_headers, {left: {file: file}, right: {}})
+
+    refute headers.key?('Content-Type'),
+           'Faraday must set the multipart Content-Type so it carries a boundary'
+  end
+
+  def test_should_send_json_content_type_when_there_is_no_upload
+    headers = @api.send(:set_headers, {left: {source_url: 'https://example.com/a.pdf'}, right: {}})
+
+    assert_equal 'application/json', headers['Content-Type']
   end
 
   def test_should_create_comparison_with_2_urls

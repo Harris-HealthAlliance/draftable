@@ -98,7 +98,7 @@ module Draftable
         f.adapter :net_http
       end
 
-      response = request.post(url, body.to_json, set_headers(body))
+      response = request.post(url, post_payload(body), set_headers(body))
 
       if response.status == 201
         JSON.parse(response.body)
@@ -193,12 +193,37 @@ module Draftable
 
     def set_headers(body)
       headers = {:Authorization => "Token #{api_key}"}
-      if body.dig(:right, :file) or body.dig(:left, :file)
-        headers["Content-Type"] = "multipart/form-data"
-      else
-        headers["Content-Type"] = "application/json"
-      end
+      # A multipart Content-Type is deliberately not set here. Faraday's multipart
+      # middleware sets it along with the boundary, and forcing it without one
+      # produces a request no server can parse.
+      headers["Content-Type"] = "application/json" unless multipart?(body)
       headers
+    end
+
+    def multipart?(body)
+      !(body.dig(:right, :file) || body.dig(:left, :file)).nil?
+    end
+
+    # An upload has to stay a Hash for the multipart middleware to build a real
+    # multipart body from it. Only the JSON form is serialised here.
+    def post_payload(body)
+      multipart?(body) ? flatten_for_upload(body) : body.to_json
+    end
+
+    # Draftable takes upload fields flat and dot delimited rather than nested the
+    # way the JSON form expects.
+    def flatten_for_upload(body)
+      body.each_with_object({}) do |(key, value), flat|
+        if value.is_a?(Hash)
+          value.each { |inner_key, inner_value| flat["#{key}.#{inner_key}"] = upload_value(inner_value) }
+        else
+          flat[key.to_s] = upload_value(value)
+        end
+      end
+    end
+
+    def upload_value(value)
+      value.is_a?(Faraday::Multipart::FilePart) ? value : value.to_s
     end
   end
 end

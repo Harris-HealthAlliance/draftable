@@ -101,17 +101,20 @@ token = 'token-id'
 url = Draftable.private_comparison(token, (Time.now + 60).to_i)
 ```
 
-and to view the public comparison
+`comparison` returns the unsigned viewer URL for the same comparison. It only loads for a comparison
+that is itself public, so it is of limited use while this gem always creates private ones.
+
 ```ruby
 token = 'token-id'
 url = Draftable.comparison(token)
 ```
 
-This will return a link that you can embed in your `iframe` or open in a new window/tab.
+Either will return a link that you can embed in your `iframe` or open in a new window/tab.
 
 ## Limitations
   * At the moment the gem only supports comparison of PDF files.
-  * Public comparisons are not supported. Every comparison is created as private.
+  * There is no way to *create* a public comparison. `public` is always sent as `false`, so
+    `private_comparison` is the URL builder you want.
 
 ## License
 MIT
