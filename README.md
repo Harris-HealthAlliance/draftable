@@ -37,7 +37,7 @@ To compare 2 files you can pass either an instance of `URI` or an instance of `I
 ```ruby
 old_file = File.open('old_file.pdf')
 new_file = File.open('new_file.pdf')
-token = Draftable.compare(old_doc: old_file, new_doc: new_file)
+token = Draftable.compare(old_file: old_file, new_file: new_file)
 ```
 The above will create a comparison and will return the token used to fetch the comparison. 
 
@@ -47,9 +47,54 @@ The comparison can take a few seconds so it's better to generate a unique token 
 old_file = URI.parse('https://s3.amazon.com/bucket-name/old_file.pdf')
 new_file = URI.parse('https://s3.amazon.com/bucket-name/new_file.pdf')
 unique_token = SecureRandom.uuid
-token = Draftable.compare(old_doc: old_file, new_doc: new_file, token: unique_token)
+token = Draftable.compare(old_file: old_file, new_file: new_file, token: unique_token)
 ```
-w
+
+### Expiring a comparison
+
+By default a comparison is kept indefinitely, and its rendered artefacts occupy storage on the
+Draftable instance for as long as it exists. Pass `expires` to have Draftable delete the comparison
+and its artefacts for you. It accepts a duration in seconds or an absolute `Time`, and the resulting
+timestamp must be in the future.
+
+```ruby
+# Keep this comparison for 90 days
+Draftable.compare(old_file: old_file, new_file: new_file, expires: 90 * 24 * 60 * 60)
+
+# Or give an absolute time, in any zone
+Draftable.compare(old_file: old_file, new_file: new_file, expires: Time.now + 3600)
+```
+
+The value is sent as an absolute UTC timestamp, which is what the API requires.
+
+A caller that stores tokens should be ready to create the comparison again once it expires.
+`Draftable.status` reports a comparison that no longer exists as `:not_found`, so that case is a
+status to branch on rather than an exception to inspect:
+
+```ruby
+case Draftable.status(token)
+when :ready     then show_comparison(token)
+when :pending   then show_loading_screen
+when :failed    then show_error
+when :not_found then token = create_the_comparison_again
+end
+```
+
+### Errors
+
+Every failed request raises `Draftable::Error`, or `Draftable::NotFound` for a `404`. Both descend
+from `StandardError`, so existing `rescue StandardError` callers are unaffected.
+
+### Listing and deleting comparisons
+
+```ruby
+Draftable.all              # every comparison on the account, walking all pages
+Draftable.delete('token')  # true, including when the comparison has already gone
+```
+
+`Draftable.all` is potentially expensive on an account with many comparisons, since it pages through
+all of them. `Draftable.delete` treats a `404` as success so that bulk housekeeping is idempotent.
+
 All comparisons are created as `private` by default. To view the private comparison 
 ```ruby
 token = 'token-id'
@@ -66,9 +111,7 @@ This will return a link that you can embed in your `iframe` or open in a new win
 
 ## Limitations
   * At the moment the gem only supports comparison of PDF files.
-  * The gem only supports comparison via URL. Local files can't be uploaded for comparison with this gem at the moment. 
-  * The comparison deletion is not implemented yet.
-  * Also, the public comparisons are not supported just yet.
+  * Public comparisons are not supported. Every comparison is created as private.
 
 ## License
 MIT

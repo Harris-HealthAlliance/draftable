@@ -2,3 +2,5 @@
 .DS_Store
 .byebug_history
 .idea
+.bundle
+vendor/bundle

@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 require 'openssl'
 require 'json'
-require 'base64'
+require 'time'
 
 module Draftable
   class Api
+    # The API paginates with limit/offset, so #all walks the pages rather than
+    # trusting a single response to hold every comparison.
+    PAGE_LIMIT = 100
+
     attr_reader :api_key, :api_url, :account
 
     def initialize
@@ -13,8 +17,29 @@ module Draftable
       @account = Draftable.configuration.account
     end
 
-    def create(old_file:, new_file:, token: nil, left_title: nil, right_title: nil)
-      post('/comparisons', build_post_request_body(old_file, new_file, token, left_title, right_title))['identifier']
+    def create(old_file:, new_file:, token: nil, left_title: nil, right_title: nil, expires: nil)
+      post('/comparisons', build_post_request_body(old_file, new_file, token, left_title, right_title, expires))['identifier']
+    end
+
+    # returns every comparison on the account as an array of hashes.
+    # Termination is driven by a short page rather than the reported count, so a
+    # response that omits count does not silently truncate the walk.
+    def all
+      comparisons = []
+      offset = 0
+
+      loop do
+        results = get('/comparisons', {limit: PAGE_LIMIT, offset: offset})['results'] || []
+        comparisons.concat(results)
+        offset += results.size
+        break if results.size < PAGE_LIMIT
+      end
+
+      comparisons
+    end
+
+    def delete(token)
+      destroy("/comparisons/#{token}")
     end
 
     # returns a URL to a public comparison as a string
@@ -24,15 +49,20 @@ module Draftable
 
     # returns a URL to a private comparison as a string
     def private_comparison(token, valid_until)
-      payload = [account, token, valid_until].to_json
-      signature = OpenSSL::HMAC.hexdigest('SHA256', api_key, payload)
       uri = URI.parse("#{@api_url}/comparisons/viewer/#{account}/#{token}")
-      uri.query = "valid_until=#{valid_until}&signature=#{signature}"
+      uri.query = "valid_until=#{valid_until}&signature=#{viewer_url_signature(token, valid_until)}"
       uri.to_s
     end
 
+    # :ready, :failed, :pending, or :not_found when the comparison does not exist
+    # (which includes one Draftable has already deleted at its expiry time).
     def status(token)
-      response = get('/comparisons/' + token)
+      response = begin
+        get('/comparisons/' + token)
+      rescue NotFound
+        return :not_found
+      end
+
       is_ready = response['ready']
       has_failed = response['failed']
       if is_ready and has_failed
@@ -56,7 +86,7 @@ module Draftable
       if response.status == 200
         JSON.parse(response.body)
       else
-      raise StandardError, "GET request to #{url} failed with status #{response.status}. Response body: #{response.body}"
+      raise_for(:GET, url, response)
       end
     end
 
@@ -73,18 +103,69 @@ module Draftable
       if response.status == 201
         JSON.parse(response.body)
       else
-      raise StandardError, "POST request to #{url} failed with status #{response.status}. Response body: #{response.body}"
+      raise_for(:POST, url, response)
       end
     end
 
-    def build_post_request_body(old_file, new_file, token, left_title, right_title)
+    def destroy(path)
+      url = "#{@api_url}#{path}"
+      response = Faraday.new(url).delete do |req|
+        req.headers = set_headers({})
+      end
+
+      return true if [200, 204].include?(response.status)
+      # Draftable expires comparisons on its own schedule, so one that has already
+      # gone is a success rather than an error. Keeps a bulk cleanup idempotent.
+      return true if response.status == 404
+
+      raise_for(:DELETE, url, response)
+    end
+
+    # The signing policy is a JSON object whose key order is significant, serialised
+    # without whitespace, then HMAC-SHA256'd with the API key and hex encoded.
+    def viewer_url_signature(token, valid_until)
+      policy = {account_id: account.to_s, identifier: token.to_s, valid_until: valid_until.to_i}
+
+      OpenSSL::HMAC.hexdigest('SHA256', api_key, policy.to_json)
+    end
+
+    def raise_for(verb, url, response)
+      message = "#{verb} request to #{url} failed with status #{response.status}. Response body: #{response.body}"
+
+      raise NotFound, message if response.status == 404
+
+      raise Error, message
+    end
+
+    def build_post_request_body(old_file, new_file, token, left_title, right_title, expires = nil)
       post_body = default_post_body
       post_body[:left] = add_side_file(old_file)
       post_body[:right] = add_side_file(new_file)
-      post_body[:left][:display_name] = left_title.blank? ? '' : left_title
-      post_body[:right][:display_name] = right_title.blank? ? '' : right_title
+      post_body[:left][:display_name] = presence_or_blank(left_title)
+      post_body[:right][:display_name] = presence_or_blank(right_title)
       post_body[:token] = token if token
+      post_body[:expiry_time] = expiry_time_for(expires) unless expires.nil?
       post_body
+    end
+
+    def presence_or_blank(title)
+      title.to_s.strip.empty? ? '' : title
+    end
+
+    # Draftable deletes a comparison and its stored artefacts at expiry_time, and
+    # rejects anything that is not an absolute UTC timestamp in the future. A
+    # duration in seconds is resolved against now for convenience.
+    def expiry_time_for(expires)
+      time = case expires
+             when Numeric then Time.now.utc + expires
+             when Time then expires.getutc
+             else expires.respond_to?(:to_time) ? expires.to_time&.getutc : nil
+             end
+
+      raise ArgumentError, 'expires must be a Time or a duration in seconds' unless time.is_a?(Time)
+      raise ArgumentError, 'expires must be in the future' unless time > Time.now.utc
+
+      time.iso8601
     end
 
     # currently we only support PDF documents
@@ -100,7 +181,7 @@ module Draftable
       side = {}
       side[:file_type] = 'pdf'
       if file.is_a?(IO)
-        side[:file] = Faraday::UploadIO.new(file, 'application/pdf', File.basename(file.path))
+        side[:file] = Faraday::Multipart::FilePart.new(file, 'application/pdf', File.basename(file.path))
         side[:display_name] = File.basename(file.path)
       elsif file.is_a? URI
         side[:source_url] = file.to_s

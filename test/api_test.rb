@@ -21,9 +21,12 @@ class ApiTest < Minitest::Test
     @api = Draftable::Api.new
   end
 
+  # super matters: WebMock hooks its per-test stub and request-count reset into
+  # teardown, so skipping it leaks requests between tests.
   def teardown
     File.unlink('old_file.pdf') if File.exist?('old_file.pdf')
     File.unlink('new_file.pdf') if File.exist?('new_file.pdf')
+    super
   end
 
   # webmock can't match multipart upload forms so I can't add this to my stub
@@ -36,18 +39,12 @@ class ApiTest < Minitest::Test
                       "Content-Type" => "multipart/form-data"})
       .to_return(status: 201,
                  body: {
-                   count: 1,
-                   limit: 0,
-                   offset: 0,
-                   results: [
-                     {
-                       identifier: "token-xx",
-                       creation_time: Time.now.utc.iso8601(3),
-                       expiry_time: ' ',
-                       public: false,
-                       ready: true
-                     }
-                   ]}.to_json)
+                   identifier: "token-xx",
+                   creation_time: Time.now.utc.iso8601(3),
+                   expiry_time: nil,
+                   public: false,
+                   ready: true
+                 }.to_json)
     api_response = @api.create(old_file: old_file, new_file: new_file, token: 'token-xx')
     assert_equal 'token-xx', api_response
   end
@@ -61,18 +58,12 @@ class ApiTest < Minitest::Test
                       "Content-Type" => "application/json"})
       .to_return(status: 201,
                  body: {
-                   count: 1,
-                   limit: 0,
-                   offset: 0,
-                   results: [
-                     {
-                       identifier: "token-xx",
-                       creation_time: Time.now.utc.iso8601(3),
-                       expiry_time: ' ',
-                       public: false,
-                       ready: true
-                     }
-                   ]}.to_json)
+                   identifier: "token-xx",
+                   creation_time: Time.now.utc.iso8601(3),
+                   expiry_time: nil,
+                   public: false,
+                   ready: true
+                 }.to_json)
     api_response = @api.create(old_file: old_file, new_file: new_file, token: 'token-xx')
     assert_equal 'token-xx', api_response
   end
@@ -150,18 +141,72 @@ class ApiTest < Minitest::Test
     assert_equal :failed, @api.status('token-zz')
   end
 
+  # An expired comparison is gone rather than broken, so callers get a status they
+  # can branch on instead of having to inspect an exception message.
+  def test_should_report_a_missing_comparison_as_not_found
+    stub_request(:get, 'https://api.draftable.com/comparisons/gone')
+      .to_return(status: 404, body: {detail: 'Not found.'}.to_json)
+
+    assert_equal :not_found, @api.status('gone')
+  end
+
+  def test_should_raise_a_typed_not_found_for_other_requests
+    stub_request(:post, 'https://api.draftable.com/comparisons')
+      .to_return(status: 404, body: {detail: 'Not found.'}.to_json)
+
+    assert_raises(Draftable::NotFound) do
+      @api.create(old_file: url_side, new_file: url_side)
+    end
+  end
+
+  def test_not_found_should_be_rescuable_as_a_draftable_error
+    assert Draftable::NotFound.ancestors.include?(Draftable::Error)
+    assert Draftable::Error.ancestors.include?(StandardError)
+  end
+
+  def test_should_raise_a_draftable_error_for_a_server_failure
+    stub_request(:get, 'https://api.draftable.com/comparisons/boom')
+      .to_return(status: 500, body: 'kaboom')
+
+    error = assert_raises(Draftable::Error) { @api.status('boom') }
+    refute_instance_of Draftable::NotFound, error
+    assert_match(/failed with status 500/, error.message)
+  end
+
+  def test_module_should_report_not_found_status
+    stub_request(:get, 'https://api.draftable.com/comparisons/gone')
+      .to_return(status: 404, body: {detail: 'Not found.'}.to_json)
+
+    assert_equal :not_found, Draftable.status('gone')
+  end
+
   def test_should_display_public_comparison
     assert_equal 'https://api.draftable.com/comparisons/viewer/zzz/token-yy', @api.comparison('token-yy')
   end
 
+  # Golden signature for fixed inputs, so a change to the signing payload shape
+  # fails here rather than silently producing URLs the API rejects. The expected
+  # value is cross-checked against Draftable's documented scheme: an HMAC-SHA256 of
+  # {"account_id":"zzz","identifier":"token-yy","valid_until":1900000000} keyed on
+  # the API key.
   def test_should_display_private_comparison
-    valid_until = (Time.now + 60).to_i
-    payload = "zzzxxxtoken-yy#{valid_until.to_s}"
-    signature = OpenSSL::HMAC.hexdigest('SHA256', 'xxx', payload)
-    uri = URI.parse('https://api.draftable.com/comparisons/viewer/zzz/token-yy')
-    uri.query = "valid_until=#{valid_until}&signature=#{signature}"
+    expected = 'https://api.draftable.com/comparisons/viewer/zzz/token-yy' \
+               '?valid_until=1900000000' \
+               '&signature=c826c4ab028f24c6324a9e5957511b3017f8410ab1b2c078e6225147aa8ae1f1'
 
-    assert_equal uri.to_s, @api.private_comparison('token-yy', valid_until)
+    assert_equal expected, @api.private_comparison('token-yy', 1900000000)
+  end
+
+  def test_should_sign_the_viewer_url_over_an_ordered_json_policy
+    policy = {account_id: 'zzz', identifier: 'token-yy', valid_until: 1900000000}.to_json
+    expected = OpenSSL::HMAC.hexdigest('SHA256', 'xxx', policy)
+
+    assert_equal expected, @api.send(:viewer_url_signature, 'token-yy', 1900000000)
+  end
+
+  def test_should_coerce_the_viewer_url_valid_until_to_an_integer
+    assert_equal @api.send(:viewer_url_signature, 'token-yy', 1900000000),
+                 @api.send(:viewer_url_signature, 'token-yy', '1900000000')
   end
 
   def test_should_build_post_body_for_url_source
@@ -176,24 +221,215 @@ class ApiTest < Minitest::Test
               display_name: 'New Version'},
       public: false
     }
-    assert_equal expected_output, @api.send(:build_post_request_body, URI.parse(old_file), URI.parse(new_file), nil)
+    output = @api.send(:build_post_request_body, URI.parse(old_file), URI.parse(new_file), nil,
+                       'Old Version', 'New Version')
+    assert_equal expected_output, output
   end
 
   def test_should_build_post_body_for_upload_source
     old_file = File.open('old_file.pdf', 'wb+')
     new_file = File.open('new_file.pdf', 'wb+')
-    expected_output = {
-      left: {file_type: 'pdf',
-             display_name: 'old_file.pdf'},
-      right: {file_type: 'pdf',
-              display_name: 'new_file.pdf'},
-      public: false
-    }
-    output = @api.send(:build_post_request_body, old_file, new_file, nil)
+    output = @api.send(:build_post_request_body, old_file, new_file, nil, 'Old Version', 'New Version')
     assert !output[:public]
     assert_equal 'pdf', output[:left][:file_type]
-    assert_equal 'old_file.pdf', output[:left][:display_name]
+    assert_equal 'Old Version', output[:left][:display_name]
     assert_equal 'pdf', output[:right][:file_type]
-    assert_equal 'new_file.pdf', output[:right][:display_name]
+    assert_equal 'New Version', output[:right][:display_name]
+    assert_instance_of Faraday::Multipart::FilePart, output[:left][:file]
+    assert_instance_of Faraday::Multipart::FilePart, output[:right][:file]
+  end
+
+  # An explicit title takes precedence over the uploaded file's own name.
+  def test_should_fall_back_to_a_blank_display_name_for_an_untitled_upload
+    old_file = File.open('old_file.pdf', 'wb+')
+    new_file = File.open('new_file.pdf', 'wb+')
+    output = @api.send(:build_post_request_body, old_file, new_file, nil, nil, nil)
+    assert_equal '', output[:left][:display_name]
+    assert_equal '', output[:right][:display_name]
+  end
+
+  def test_should_blank_a_whitespace_only_display_name
+    old_file = URI.parse('https://very.secure.file_hosting.com/old_file.pdf')
+    new_file = URI.parse('https://very.secure.file_hosting.com/new_file.pdf')
+    output = @api.send(:build_post_request_body, old_file, new_file, nil, "  \t ", nil)
+    assert_equal '', output[:left][:display_name]
+    assert_equal '', output[:right][:display_name]
+  end
+
+  def test_should_omit_expiry_time_when_expires_is_not_given
+    old_file = URI.parse('https://very.secure.file_hosting.com/old_file.pdf')
+    new_file = URI.parse('https://very.secure.file_hosting.com/new_file.pdf')
+    output = @api.send(:build_post_request_body, old_file, new_file, nil, nil, nil)
+    refute output.key?(:expiry_time), 'expiry_time must be absent so the comparison never expires'
+  end
+
+  def test_should_send_expiry_time_as_utc_iso8601_for_a_duration
+    ninety_days = 90 * 24 * 60 * 60
+
+    output = @api.send(:build_post_request_body, url_side, url_side, nil, nil, nil, ninety_days)
+
+    assert_match(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/, output[:expiry_time],
+                 'Draftable rejects an expiry that is not an absolute UTC timestamp')
+    assert_in_delta (Time.now.utc + ninety_days).to_f, Time.iso8601(output[:expiry_time]).to_f, 5
+  end
+
+  # A non-UTC input pins the conversion itself, which an already-UTC input cannot.
+  def test_should_convert_a_non_utc_expiry_to_utc
+    expires_at = Time.new(2030, 1, 1, 12, 0, 0, '+05:30')
+
+    output = @api.send(:build_post_request_body, url_side, url_side, nil, nil, nil, expires_at)
+
+    assert_equal '2030-01-01T06:30:00Z', output[:expiry_time]
+  end
+
+  def test_should_not_mutate_the_expiry_passed_in
+    expires_at = Time.new(2030, 1, 1, 12, 0, 0, '+05:30')
+
+    @api.send(:build_post_request_body, url_side, url_side, nil, nil, nil, expires_at)
+
+    assert_equal '+05:30', expires_at.strftime('%:z')
+  end
+
+  def test_should_reject_an_expiry_in_the_past
+    error = assert_raises(ArgumentError) do
+      @api.send(:build_post_request_body, url_side, url_side, nil, nil, nil, Time.now.utc - 60)
+    end
+    assert_match(/must be in the future/, error.message)
+  end
+
+  def test_should_reject_a_negative_duration
+    error = assert_raises(ArgumentError) do
+      @api.send(:build_post_request_body, url_side, url_side, nil, nil, nil, -60)
+    end
+    assert_match(/must be in the future/, error.message)
+  end
+
+  def test_should_reject_an_expiry_that_is_neither_a_time_nor_a_duration
+    error = assert_raises(ArgumentError) do
+      @api.send(:build_post_request_body, url_side, url_side, nil, nil, nil, 'next tuesday')
+    end
+    assert_match(/must be a Time or a duration/, error.message)
+  end
+
+  def test_should_post_expiry_time_to_the_api
+    request = stub_request(:post, 'https://api.draftable.com/comparisons')
+                .with(body: hash_including('expiry_time' => /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/))
+                .to_return(status: 201, body: {identifier: 'token-xx'}.to_json)
+
+    @api.create(old_file: url_side, new_file: url_side, expires: 90 * 24 * 60 * 60)
+
+    assert_requested request
+  end
+
+  def test_should_not_post_expiry_time_when_no_expiry_is_given
+    request = stub_request(:post, 'https://api.draftable.com/comparisons')
+                .with { |req| !JSON.parse(req.body).key?('expiry_time') }
+                .to_return(status: 201, body: {identifier: 'token-xx'}.to_json)
+
+    @api.create(old_file: url_side, new_file: url_side)
+
+    assert_requested request
+  end
+
+  def test_should_list_all_comparisons_across_pages
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    stub_comparisons_page(offset: 0, results: full_page, count: limit + 1)
+    stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1)
+
+    identifiers = @api.all.map { |comparison| comparison['identifier'] }
+
+    assert_equal limit + 1, identifiers.size
+    assert_equal 'id-1', identifiers.first
+    assert_equal 'last', identifiers.last
+  end
+
+  # A response that omits count must not truncate the walk, or a bulk cleanup
+  # would silently ignore everything past the first page.
+  def test_should_keep_paging_when_the_response_omits_count
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    stub_request(:get, 'https://api.draftable.com/comparisons')
+      .with(query: {limit: limit, offset: 0})
+      .to_return(status: 200, body: {results: full_page}.to_json)
+    stub_request(:get, 'https://api.draftable.com/comparisons')
+      .with(query: {limit: limit, offset: limit})
+      .to_return(status: 200, body: {results: [{identifier: 'last'}]}.to_json)
+
+    assert_equal limit + 1, @api.all.size
+  end
+
+  def test_should_stop_listing_when_a_page_comes_back_empty
+    # A second request means the short-page guard has gone, so make it fatal
+    # rather than let the suite loop.
+    stub_request(:get, 'https://api.draftable.com/comparisons')
+      .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: 0})
+      .to_return(status: 200, body: {count: 99, offset: 0, results: []}.to_json).times(1)
+      .then.to_timeout
+
+    assert_equal [], @api.all
+  end
+
+  def test_should_delete_a_comparison
+    request = stub_request(:delete, 'https://api.draftable.com/comparisons/token-yy')
+                .with(headers: {'Authorization' => 'Token xxx'})
+                .to_return(status: 204, body: '')
+
+    assert_equal true, @api.delete('token-yy')
+    assert_requested request
+  end
+
+  def test_should_treat_an_already_deleted_comparison_as_deleted
+    stub_request(:delete, 'https://api.draftable.com/comparisons/gone')
+      .to_return(status: 404, body: {detail: 'Not found.'}.to_json)
+
+    assert_equal true, @api.delete('gone'),
+                 'Draftable expires comparisons itself, so a bulk cleanup must tolerate one already gone'
+  end
+
+  def test_should_raise_when_deleting_a_comparison_fails
+    stub_request(:delete, 'https://api.draftable.com/comparisons/token-zz')
+      .to_return(status: 500, body: 'boom')
+
+    error = assert_raises(StandardError) { @api.delete('token-zz') }
+    assert_match(/failed with status 500/, error.message)
+    assert_match(/boom/, error.message)
+  end
+
+  def test_module_should_forward_expires_to_the_api
+    request = stub_request(:post, 'https://api.draftable.com/comparisons')
+                .with(body: hash_including('expiry_time' => /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/))
+                .to_return(status: 201, body: {identifier: 'token-xx'}.to_json)
+
+    assert_equal 'token-xx', Draftable.compare(old_file: url_side, new_file: url_side, expires: 3600)
+    assert_requested request
+  end
+
+  def test_module_should_expose_all
+    stub_comparisons_page(offset: 0, results: [{identifier: 'a'}], count: 1)
+
+    assert_equal %w[a], Draftable.all.map { |comparison| comparison['identifier'] }
+  end
+
+  def test_module_should_expose_delete
+    request = stub_request(:delete, 'https://api.draftable.com/comparisons/token-yy')
+                .to_return(status: 204, body: '')
+
+    assert_equal true, Draftable.delete('token-yy')
+    assert_requested request
+  end
+
+  private
+
+  def url_side
+    URI.parse('https://very.secure.file_hosting.com/file.pdf')
+  end
+
+  def stub_comparisons_page(offset:, results:, count:)
+    stub_request(:get, 'https://api.draftable.com/comparisons')
+      .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: offset})
+      .to_return(status: 200, body: {count: count, offset: offset, results: results}.to_json)
   end
 end

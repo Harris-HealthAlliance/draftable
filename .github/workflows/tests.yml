@@ -1,0 +1,35 @@
+name: Tests
+run-name: Tests
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # Covers the range declared by required_ruby_version in the gemspec, so the
+      # claim is tested rather than assumed. Ruby below 3.3 is out of security
+      # support, and bundler 2.7 onwards requires 3.2, so an older leg could not
+      # install the bundler this lockfile pins.
+      matrix:
+        ruby: ['3.3', '3.4']
+    name: Ruby ${{ matrix.ruby }}
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v6
+
+      - name: Set up Ruby ${{ matrix.ruby }}
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - name: Run tests
+        run: bundle exec rake test
