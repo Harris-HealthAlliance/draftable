@@ -303,6 +303,19 @@ class ApiTest < Minitest::Test
     assert_equal '', output[:right][:display_name]
   end
 
+  def test_should_strip_surrounding_whitespace_from_a_display_name
+    output = @api.send(:build_post_request_body, url_side, url_side, nil, "  Version 2\n", nil)
+
+    assert_equal 'Version 2', output[:left][:display_name]
+  end
+
+  def test_should_always_send_a_string_display_name
+    output = @api.send(:build_post_request_body, url_side, url_side, nil, :draft, nil)
+
+    assert_instance_of String, output[:left][:display_name]
+    assert_equal 'draft', output[:left][:display_name]
+  end
+
   def test_should_omit_expiry_time_when_expires_is_not_given
     old_file = URI.parse('https://very.secure.file_hosting.com/old_file.pdf')
     new_file = URI.parse('https://very.secure.file_hosting.com/new_file.pdf')

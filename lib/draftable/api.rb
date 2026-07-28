@@ -141,15 +141,17 @@ module Draftable
       post_body = default_post_body
       post_body[:left] = add_side_file(old_file)
       post_body[:right] = add_side_file(new_file)
-      post_body[:left][:display_name] = presence_or_blank(left_title)
-      post_body[:right][:display_name] = presence_or_blank(right_title)
+      post_body[:left][:display_name] = display_name_for(left_title)
+      post_body[:right][:display_name] = display_name_for(right_title)
       post_body[:token] = token if token
       post_body[:expiry_time] = expiry_time_for(expires) unless expires.nil?
       post_body
     end
 
-    def presence_or_blank(title)
-      title.to_s.strip.empty? ? '' : title
+    # Always a stripped string, so display_name is predictable on the wire whatever
+    # the caller passes. A blank or nil title becomes an empty string.
+    def display_name_for(title)
+      title.to_s.strip
     end
 
     # Draftable deletes a comparison and its stored artefacts at expiry_time, and
