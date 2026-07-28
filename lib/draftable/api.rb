@@ -78,7 +78,7 @@ module Draftable
 
     def get(path, params = {})
       url = "#{@api_url}#{path}"
-      response = Faraday.new(url, ssl: {verify: false}).get do |req|
+      response = Faraday.new(url).get do |req|
         req.params = params
         req.headers = set_headers({})
       end
@@ -92,7 +92,7 @@ module Draftable
 
     def post(path, body)
       url = @api_url + path
-      request = Faraday.new(url, ssl: {verify: false}) do |f|
+      request = Faraday.new(url) do |f|
         f.request :multipart
         f.request :url_encoded
         f.adapter :net_http

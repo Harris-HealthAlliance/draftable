@@ -14,5 +14,5 @@ Gem::Specification.new do |spec|
   spec.add_development_dependency 'webmock', '>= 3.9.0'
   spec.add_runtime_dependency 'faraday', '>= 2.0'
   spec.add_runtime_dependency 'faraday-multipart', '>= 1.0'
-  spec.required_ruby_version = '>= 3.3'
+  spec.required_ruby_version = '>= 3.4'
 end
