@@ -99,6 +99,10 @@ Called without a block it returns an `Enumerator`, which issues no request until
 re-walks from the first page if iterated again. Prefer this to `all` for housekeeping that only needs
 to look at each comparison in turn.
 
+Paging is by offset, so do not delete as the walk proceeds: each deletion moves the remainder down a
+place and the walk steps over them, returning normally having seen only part of the account. Collect
+the comparisons to remove and delete them once the walk has finished.
+
 `Draftable.all` materialises every comparison into one array, so its memory use is proportional to the
 number of comparisons on the account. `Draftable.delete` treats a `404` as success so that bulk
 housekeeping is idempotent.

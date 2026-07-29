@@ -22,11 +22,16 @@ module Draftable
     end
 
     # yields each comparison on the account as a hash, one page at a time, so a
-    # caller that only needs to inspect or delete each one never holds the whole
-    # account. Prefer this to #all on a large account.
+    # caller that only needs to look at each one never holds the whole account.
+    # Prefer this to #all on a large account.
     #
     # Termination is driven by a short page rather than the reported count, so a
     # response that omits count does not silently truncate the walk.
+    #
+    # Paging is by offset, so deleting as the walk proceeds will skip comparisons:
+    # each deletion moves the remainder down a place and the walk steps over them,
+    # returning normally having seen only part of the account. Collect what is to be
+    # removed and delete once the walk has finished.
     def each_comparison
       return to_enum(:each_comparison) unless block_given?
 
