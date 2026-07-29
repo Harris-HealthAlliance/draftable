@@ -20,6 +20,10 @@ module Draftable
     api.status(token)
   end
 
+  def self.each_comparison(&block)
+    api.each_comparison(&block)
+  end
+
   def self.all
     api.all
   end

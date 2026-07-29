@@ -395,8 +395,8 @@ class ApiTest < Minitest::Test
     limit = Draftable::Api::PAGE_LIMIT
     full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
 
-    stub_comparisons_page(offset: 0, results: full_page, count: limit + 1)
-    stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1)
+    stub_comparisons_page(offset: 0, results: full_page, count: limit + 1, once: true)
+    stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1, once: true)
 
     identifiers = @api.all.map { |comparison| comparison['identifier'] }
 
@@ -413,10 +413,12 @@ class ApiTest < Minitest::Test
 
     stub_request(:get, 'https://api.draftable.com/comparisons')
       .with(query: {limit: limit, offset: 0})
-      .to_return(status: 200, body: {results: full_page}.to_json)
+      .to_return(status: 200, body: {results: full_page}.to_json).times(1)
+      .then.to_timeout
     stub_request(:get, 'https://api.draftable.com/comparisons')
       .with(query: {limit: limit, offset: limit})
-      .to_return(status: 200, body: {results: [{identifier: 'last'}]}.to_json)
+      .to_return(status: 200, body: {results: [{identifier: 'last'}]}.to_json).times(1)
+      .then.to_timeout
 
     assert_equal limit + 1, @api.all.size
   end
@@ -424,12 +426,147 @@ class ApiTest < Minitest::Test
   def test_should_stop_listing_when_a_page_comes_back_empty
     # A second request means the short-page guard has gone, so make it fatal
     # rather than let the suite loop.
-    stub_request(:get, 'https://api.draftable.com/comparisons')
-      .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: 0})
-      .to_return(status: 200, body: {count: 99, offset: 0, results: []}.to_json).times(1)
-      .then.to_timeout
+    page = stub_request(:get, 'https://api.draftable.com/comparisons')
+             .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: 0})
+             .to_return(status: 200, body: {count: 99, offset: 0, results: []}.to_json).times(1)
+             .then.to_timeout
 
     assert_equal [], @api.all
+    assert_requested page, times: 1
+  end
+
+  def test_should_yield_every_comparison_across_pages
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    stub_comparisons_page(offset: 0, results: full_page, count: limit + 1, once: true)
+    stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1, once: true)
+
+    identifiers = []
+    @api.each_comparison { |comparison| identifiers << comparison['identifier'] }
+
+    assert_equal limit + 1, identifiers.size
+    assert_equal 'id-1', identifiers.first
+    assert_equal 'last', identifiers.last
+  end
+
+  # The point of the iterator is that a caller never holds the account in memory at
+  # once, so a page must not be fetched before the previous one has been consumed.
+  # Implementing each_comparison as all.each would satisfy the other examples here
+  # but not this one.
+  def test_should_not_fetch_the_next_page_before_the_enumerator_is_advanced
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    first_page = stub_comparisons_page(offset: 0, results: full_page, count: limit + 1, once: true)
+    second_page = stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1, once: true)
+
+    @api.each_comparison.first(1)
+
+    assert_requested first_page, times: 1
+    assert_not_requested second_page
+  end
+
+  # The block form is the one a bulk housekeeping caller uses, and laziness on the
+  # enumerator path alone would leave it eager: a split implementation that returns a
+  # lazy enumerator without a block and falls back to all.each with one passes every
+  # other example here.
+  def test_should_not_fetch_the_next_page_before_yielding_to_a_block
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    stub_comparisons_page(offset: 0, results: full_page, count: limit + 1, once: true)
+    second_page = stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1, once: true)
+
+    yielded = false
+    @api.each_comparison do |_comparison|
+      yielded = true
+      assert_not_requested second_page
+      break
+    end
+
+    assert yielded, 'expected the iterator to yield at least one comparison'
+  end
+
+  # Kernel#loop rescues StopIteration, so paging with it would treat one raised
+  # inside the caller's block as the end of the walk and return normally, having
+  # silently processed part of the account.
+  def test_should_not_swallow_stop_iteration_raised_by_the_block
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    stub_comparisons_page(offset: 0, results: full_page, count: limit + 1, once: true)
+    stub_comparisons_page(offset: limit, results: [{identifier: 'last'}], count: limit + 1, once: true)
+
+    assert_raises(StopIteration) do
+      @api.each_comparison { raise StopIteration }
+    end
+  end
+
+  def test_should_keep_paging_the_iterator_when_the_response_omits_count
+    limit = Draftable::Api::PAGE_LIMIT
+    full_page = (1..limit).map { |n| {identifier: "id-#{n}"} }
+
+    stub_request(:get, 'https://api.draftable.com/comparisons')
+      .with(query: {limit: limit, offset: 0})
+      .to_return(status: 200, body: {results: full_page}.to_json).times(1)
+      .then.to_timeout
+    stub_request(:get, 'https://api.draftable.com/comparisons')
+      .with(query: {limit: limit, offset: limit})
+      .to_return(status: 200, body: {results: [{identifier: 'last'}]}.to_json).times(1)
+      .then.to_timeout
+
+    assert_equal limit + 1, @api.each_comparison.to_a.size
+  end
+
+  def test_should_stop_the_iterator_when_a_page_comes_back_empty
+    # A second request means the short-page guard has gone, so make it fatal
+    # rather than let the suite loop.
+    page = stub_request(:get, 'https://api.draftable.com/comparisons')
+             .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: 0})
+             .to_return(status: 200, body: {count: 99, offset: 0, results: []}.to_json).times(1)
+             .then.to_timeout
+
+    assert_equal [], @api.each_comparison.to_a
+    assert_requested page, times: 1
+  end
+
+  # A body with no results key at all must terminate the walk rather than raise, or
+  # dropping the nil guard would surface as a NoMethodError against a live account.
+  def test_should_stop_the_iterator_when_a_page_omits_results
+    page = stub_request(:get, 'https://api.draftable.com/comparisons')
+             .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: 0})
+             .to_return(status: 200, body: {count: 0}.to_json).times(1)
+             .then.to_timeout
+
+    assert_equal [], @api.each_comparison.to_a
+    assert_requested page, times: 1
+  end
+
+  # No HTTP until the enumerator is advanced, so returning all.each — which fetches
+  # a page at construction — does not satisfy this.
+  def test_should_return_an_enumerator_without_a_block
+    page = stub_comparisons_page(offset: 0, results: [{identifier: 'only'}], count: 1, once: true)
+
+    enumerator = @api.each_comparison
+
+    assert_kind_of Enumerator, enumerator
+    assert_not_requested page
+  end
+
+  def test_module_should_expose_each_comparison
+    stub_comparisons_page(offset: 0, results: [{identifier: 'only'}], count: 1, once: true)
+
+    identifiers = []
+    Draftable.each_comparison { |comparison| identifiers << comparison['identifier'] }
+
+    assert_equal ['only'], identifiers
+  end
+
+  def test_module_each_comparison_should_return_an_enumerator_without_a_block
+    stub_comparisons_page(offset: 0, results: [{identifier: 'only'}], count: 1, once: true)
+
+    assert_kind_of Enumerator, Draftable.each_comparison
   end
 
   def test_should_delete_a_comparison
@@ -487,9 +624,15 @@ class ApiTest < Minitest::Test
     URI.parse('https://very.secure.file_hosting.com/file.pdf')
   end
 
-  def stub_comparisons_page(offset:, results:, count:)
-    stub_request(:get, 'https://api.draftable.com/comparisons')
-      .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: offset})
-      .to_return(status: 200, body: {count: count, offset: offset, results: results}.to_json)
+  # once: makes a repeat request to the same offset fatal rather than replaying the
+  # page for ever, so an implementation that never advances the offset fails the test
+  # instead of hanging it. The trailing to_timeout is the part that does that — an
+  # exhausted single-response sequence otherwise replays its last response.
+  def stub_comparisons_page(offset:, results:, count:, once: false)
+    stub = stub_request(:get, 'https://api.draftable.com/comparisons')
+             .with(query: {limit: Draftable::Api::PAGE_LIMIT, offset: offset})
+             .to_return(status: 200, body: {count: count, offset: offset, results: results}.to_json)
+
+    once ? stub.times(1).then.to_timeout : stub
   end
 end
