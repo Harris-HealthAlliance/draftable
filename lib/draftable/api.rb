@@ -5,8 +5,8 @@ require 'time'
 
 module Draftable
   class Api
-    # The API paginates with limit/offset, so #all walks the pages rather than
-    # trusting a single response to hold every comparison.
+    # The API paginates with limit/offset, so the listing methods walk the pages
+    # rather than trusting a single response to hold every comparison.
     PAGE_LIMIT = 100
 
     attr_reader :api_key, :api_url, :account
@@ -21,21 +21,34 @@ module Draftable
       post('/comparisons', build_post_request_body(old_file, new_file, token, left_title, right_title, expires))['identifier']
     end
 
-    # returns every comparison on the account as an array of hashes.
+    # yields each comparison on the account as a hash, one page at a time, so a
+    # caller that only needs to inspect or delete each one never holds the whole
+    # account. Prefer this to #all on a large account.
+    #
     # Termination is driven by a short page rather than the reported count, so a
     # response that omits count does not silently truncate the walk.
-    def all
-      comparisons = []
+    def each_comparison
+      return to_enum(:each_comparison) unless block_given?
+
       offset = 0
+      done = false
 
-      loop do
+      # Deliberately not Kernel#loop: it rescues StopIteration, so one raised inside
+      # the caller's block would end the walk as though it had finished normally,
+      # having silently covered only part of the account.
+      until done
         results = get('/comparisons', {limit: PAGE_LIMIT, offset: offset})['results'] || []
-        comparisons.concat(results)
+        results.each { |comparison| yield comparison }
         offset += results.size
-        break if results.size < PAGE_LIMIT
+        done = results.size < PAGE_LIMIT
       end
+    end
 
-      comparisons
+    # returns every comparison on the account as an array of hashes. Peak memory is
+    # proportional to the size of the account, so #each_comparison is the better
+    # choice unless the whole set is genuinely needed at once.
+    def all
+      each_comparison.to_a
     end
 
     def delete(token)

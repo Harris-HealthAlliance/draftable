@@ -88,12 +88,20 @@ from `StandardError`, so existing `rescue StandardError` callers are unaffected.
 ### Listing and deleting comparisons
 
 ```ruby
-Draftable.all              # every comparison on the account, walking all pages
-Draftable.delete('token')  # true, including when the comparison has already gone
+Draftable.each_comparison { |comparison| ... }  # each one in turn, a page at a time
+Draftable.all                                   # every comparison, as a single array
+Draftable.delete('token')                       # true, including when it has already gone
 ```
 
-`Draftable.all` is potentially expensive on an account with many comparisons, since it pages through
-all of them. `Draftable.delete` treats a `404` as success so that bulk housekeeping is idempotent.
+`Draftable.each_comparison` fetches one page at a time and yields each comparison as it goes, so the
+gem holds a single page rather than the whole account. What a caller retains is its own business.
+Called without a block it returns an `Enumerator`, which issues no request until it is iterated, and
+re-walks from the first page if iterated again. Prefer this to `all` for housekeeping that only needs
+to look at each comparison in turn.
+
+`Draftable.all` materialises every comparison into one array, so its memory use is proportional to the
+number of comparisons on the account. `Draftable.delete` treats a `404` as success so that bulk
+housekeeping is idempotent.
 
 All comparisons are created as `private` by default. To view the private comparison 
 ```ruby
