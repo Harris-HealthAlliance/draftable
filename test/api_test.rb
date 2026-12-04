@@ -197,6 +197,48 @@ class ApiTest < Minitest::Test
     assert_equal :not_found, @api.status('gone')
   end
 
+  def test_should_report_a_comparison_past_its_expiry_time_as_not_found
+    stub_comparison('expired', ready: true, failed: false, expiry_time: (Time.now.utc - 60).iso8601(3))
+
+    assert_equal :not_found, @api.status('expired')
+  end
+
+  def test_should_report_an_expired_comparison_as_not_found_whatever_its_state
+    stub_comparison('expired-pending', ready: false, expiry_time: (Time.now.utc - 60).iso8601(3))
+    stub_comparison('expired-failed', ready: true, failed: true, expiry_time: (Time.now.utc - 60).iso8601(3))
+
+    assert_equal :not_found, @api.status('expired-pending')
+    assert_equal :not_found, @api.status('expired-failed')
+  end
+
+  def test_should_compare_expiry_times_given_in_another_zone_as_absolute_times
+    stub_comparison('expired-offset', ready: true, failed: false,
+                                      expiry_time: (Time.now - 60).getlocal('+05:00').iso8601)
+    stub_comparison('live-offset', ready: true, failed: false,
+                                   expiry_time: (Time.now + 3600).getlocal('-05:00').iso8601)
+
+    assert_equal :not_found, @api.status('expired-offset')
+    assert_equal :ready, @api.status('live-offset')
+  end
+
+  def test_should_report_a_comparison_with_a_future_expiry_time_by_its_state
+    stub_comparison('live', ready: true, failed: false, expiry_time: (Time.now.utc + 3600).iso8601(3))
+
+    assert_equal :ready, @api.status('live')
+  end
+
+  def test_should_report_a_comparison_without_a_usable_expiry_time_by_its_state
+    stub_comparison('absent-expiry', ready: true, failed: false)
+    stub_comparison('no-expiry', ready: true, failed: false, expiry_time: nil)
+    stub_comparison('blank-expiry', ready: true, failed: false, expiry_time: '')
+    stub_comparison('garbled-expiry', ready: true, failed: false, expiry_time: 'not a time')
+
+    assert_equal :ready, @api.status('absent-expiry')
+    assert_equal :ready, @api.status('no-expiry')
+    assert_equal :ready, @api.status('blank-expiry')
+    assert_equal :ready, @api.status('garbled-expiry')
+  end
+
   def test_should_raise_a_typed_not_found_for_other_requests
     stub_request(:post, 'https://api.draftable.com/comparisons')
       .to_return(status: 404, body: {detail: 'Not found.'}.to_json)
@@ -634,5 +676,11 @@ class ApiTest < Minitest::Test
              .to_return(status: 200, body: {count: count, offset: offset, results: results}.to_json)
 
     once ? stub.times(1).then.to_timeout : stub
+  end
+
+  def stub_comparison(token, **attributes)
+    stub_request(:get, "https://api.draftable.com/comparisons/#{token}")
+      .to_return(status: 200, body: {identifier: token, creation_time: Time.now.utc.iso8601(3),
+                                     public: false}.merge(attributes).to_json)
   end
 end
