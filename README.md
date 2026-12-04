@@ -69,7 +69,9 @@ The value is sent as an absolute UTC timestamp, which is what the API requires.
 
 A caller that stores tokens should be ready to create the comparison again once it expires.
 `Draftable.status` reports a comparison that no longer exists as `:not_found`, so that case is a
-status to branch on rather than an exception to inspect:
+status to branch on rather than an exception to inspect. A comparison past its expiry time is
+`:not_found` as well, even before Draftable has deleted it: until then the API still returns it,
+but the viewer will not show it. A comparison with no expiry time is reported by its state.
 
 ```ruby
 case Draftable.status(token)
