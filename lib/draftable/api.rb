@@ -72,14 +72,20 @@ module Draftable
       uri.to_s
     end
 
-    # :ready, :failed, :pending, or :not_found when the comparison does not exist
-    # (which includes one Draftable has already deleted at its expiry time).
+    # :ready, :failed, :pending, or :not_found when the comparison does not exist.
+    #
+    # A comparison past its expiry time is :not_found too. Draftable removes expired
+    # comparisons on a schedule, and until it does the API still returns one while the
+    # viewer refuses to show it, so its ready state says nothing about whether it can
+    # be viewed.
     def status(token)
       response = begin
         get('/comparisons/' + token)
       rescue NotFound
         return :not_found
       end
+
+      return :not_found if expired?(response['expiry_time'])
 
       is_ready = response['ready']
       has_failed = response['failed']
@@ -186,6 +192,16 @@ module Draftable
       raise ArgumentError, 'expires must be in the future' unless time > Time.now.utc
 
       time.iso8601
+    end
+
+    # A missing or unreadable expiry is treated as no expiry, so the comparison is
+    # reported by its state as before rather than discarded on a guess.
+    def expired?(expiry_time)
+      return false unless expiry_time.is_a?(String) && !expiry_time.strip.empty?
+
+      Time.iso8601(expiry_time) <= Time.now
+    rescue ArgumentError
+      false
     end
 
     # currently we only support PDF documents
